@@ -1,0 +1,13 @@
+{
+  "stagnation_patience": 20,
+  "weights_path": "./yolov3u_best.pt",
+  "target_class": [2],
+  "data_dir": "./data/plane/eval",
+  "images_subdir": "images",
+  "labels_subdir": "labels",
+  "image_size": 800,
+  "image_ids": null,
+  "fod_areas_source": "external",
+  "external_fod_areas_dir": "./data/plane/eval/keyregions/yolov3u/yolov3u_common_valuearea0.85_16_0.3_noexpand_3+1",
+  "save_dir": "./results/plane/eval/yolov3u/yolov3u_result_refactored"
+}

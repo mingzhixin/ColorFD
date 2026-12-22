@@ -1,0 +1,16 @@
+{
+  "stagnation_patience": 0,
+  "weights_path": "./yolov5lu_best.pt",
+  "target_class": [2],
+  "targets_txt": "./data/plane/eval/twin-engine_jet_aircraft_extra.txt",
+  "data_dir": "./data/plane/eval",
+  "images_subdir": "images",
+  "labels_subdir": "labels",
+  "image_size": 800,
+  "image_ids": null,
+  "external_fod_areas_dir": "./data/plane/eval/keyregions/nolead",
+  "save_dir": "./results/plane/eval/yolov5lu/yolov5lu_result_nolead",
+  "chunk_size": 256,
+  "device": "cuda:1",
+  "patch_ratio": 0.15
+}

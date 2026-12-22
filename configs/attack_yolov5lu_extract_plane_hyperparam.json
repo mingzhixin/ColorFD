@@ -1,0 +1,16 @@
+{
+  "stagnation_patience": 0,
+  "weights_path": "./yolov5lu_best.pt",
+  "target_class": [2],
+  "data_dir": "./data/plane/extract",
+  "images_subdir": "images",
+  "labels_subdir": "labels",
+  "image_size": 800,
+  "image_ids": null,
+  "fod_areas_source": "external",
+  "external_fod_areas_dir": "./data/plane/extract/keyregions/nolead/nolead_4",
+  "save_dir": "./results/plane/extract/hyperparam/yolov5lu/yolov5lu_result_num4",
+  "chunk_size": 256,
+  "device": "cuda:0",
+  "patch_ratio": 0.15
+}

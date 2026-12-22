@@ -1,0 +1,15 @@
+{
+  "stagnation_patience": 20,
+  "weights_path": "epoch_25.pth",
+  "target_class": [2],
+  "targets_txt": null,
+  "detector_config": "mmdetection/configs/faster_rcnn/faster-rcnn_r101_fpn_1x_dior.py",
+  "data_dir": "./data/plane/eval",
+  "images_subdir": "images",
+  "labels_subdir": "labels",
+  "image_size": 800,
+  "image_ids": null,
+  "fod_areas_source": "external",
+  "external_fod_areas_dir": "./data/plane/eval/keyregions/common_feature/fasterrcnn/fasterrcnn_common_valuearea0.85_16_0.3_3+1",
+  "save_dir": "./results/plane/eval/fasterrcnn/fasterrcnn_result_refactored"
+}

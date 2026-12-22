@@ -1,0 +1,16 @@
+{
+  "stagnation_patience": 0,
+  "weights_path": "./yolov3u_best.pt",
+  "target_class": [13],
+  "targets_txt": "./data/ship/eval/small_workboat_extra.txt",
+  "data_dir": "./data/ship/eval",
+  "images_subdir": "images",
+  "labels_subdir": "labels",
+  "image_size": 800,
+  "image_ids": null,
+  "external_fod_areas_dir": "./data/ship/eval/keyregions/nolead_4",
+  "save_dir": "./results/ship/eval/yolov3u/yolov3u_result_nolead",
+  "chunk_size": 128,
+  "device": "cuda:0",
+  "patch_ratio": 0.15
+}
