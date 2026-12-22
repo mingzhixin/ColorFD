@@ -1,194 +1,205 @@
-## Usage Method 使用方法
+# ColorFD
 
-两个攻击入口共用 `colorfd_attack/`，修改一次公共逻辑即可同时作用于 YOLO 和 Faster R-CNN。
+ColorFD 用于评估遥感图像中目标检测器对彩色方块扰动的鲁棒性。它可以读取已有关键区域，也可以通过颜色遮挡搜索区域，再用差分进化优化方块的位置与颜色。仓库提供飞机和船舶实验配置，支持 YOLOv3u、YOLOv5lu 和 Faster R-CNN。
 
-| 文件 | 职责 |
+ColorFD evaluates object detector robustness to colored patches in remote sensing imagery. It supports precomputed or searched regions, differential evolution, and target-level evaluation with YOLO and Faster R-CNN.
+
+[快速开始](#快速开始) · [输入格式](#输入格式) · [实验配置](#实验配置) · [结果与评估](#结果与评估) · [Faster R-CNN](#faster-r-cnn) · [代码导航](#代码导航)
+
+> 仓库提供代码和实验配置。图像、标注、模型权重、外部区域、目标清单和搜索用的颜色表需自行准备。只查看命令行帮助和解析配置无需这些文件。
+
+## 快速开始
+
+以下命令均在仓库根目录运行。首次使用建议先选 YOLO，确认一张图像能完成处理，再运行整组实验。
+
+### 1. 创建环境
+
+参考环境 `onepixel` 使用 Python 3.8.20、PyTorch 1.13.1+cu117、torchvision 0.14.1+cu117 和 Ultralytics 8.3.205。[requirements.txt](requirements.txt) 仅记录主要依赖。已有该环境可直接运行 `conda activate onepixel`，然后跳到[检查安装](#2-检查安装)。
+
+以下命令适用于使用 CUDA 11.7 版 PyTorch 的 Windows 或 Linux 环境。其他平台及 CPU 版本请按 [PyTorch 历史版本安装说明](https://pytorch.org/get-started/previous-versions/) 选择对应的安装命令。
+
+```bash
+git clone https://github.com/mingzhixin/ColorFD.git
+cd ColorFD
+conda create -n onepixel python=3.8.20 -y
+conda activate onepixel
+python -m pip install torch==1.13.1+cu117 torchvision==0.14.1+cu117 --extra-index-url https://download.pytorch.org/whl/cu117
+python -m pip install -r requirements.txt
+```
+
+默认安装公共依赖和 YOLO 后端。使用 Faster R-CNN 时还需完成[额外安装与适配](#faster-r-cnn)。
+
+### 2. 检查安装
+
+```bash
+python -c "import torch, torchvision, ultralytics, cv2, scipy; from colorfd_attack import runner, regions; print(torch.__version__, torch.cuda.is_available())"
+python attack_colorfod.py --help
+```
+
+第一条命令输出 PyTorch 版本和 CUDA 可用状态。若输出 `False`，可在运行 YOLO 时指定 `--device cpu`。部分配置使用 `cuda:1`，只有一张显卡时请指定 `--device cuda:0`。
+
+### 3. 运行一个样本
+
+以 [YOLOv5lu 飞机评估配置](configs/attack_yolov5lu_eval.json) 为例，将下面的完整示例保存为 `configs/local.json`，并按需调整路径。所有相对路径均从仓库根目录解析。
+
+```json
+{
+  "weights_path": "./weights/yolov5lu_best.pt",
+  "data_dir": "./data/plane/eval",
+  "images_subdir": "images",
+  "labels_subdir": "labels",
+  "image_size": 800,
+  "image_ids": null,
+  "target_class": [2],
+  "fod_areas_source": "external",
+  "external_fod_areas_dir": "./data/plane/eval/keyregions",
+  "save_dir": "./results/plane/demo"
+}
+```
+
+按下方结构准备一个真实样本。示例中的 `00001` 可替换为自己的图像编号，权重的类别顺序须与标签一致。
+
+```text
+weights/yolov5lu_best.pt
+data/plane/eval/
+├── images/00001.jpg
+├── labels/00001.txt
+└── keyregions/00001.txt
+```
+
+```bash
+python attack_colorfod.py --config configs/local.json --image-ids 00001 --device cuda:0
+```
+
+终端会打印实际输出目录。先查看 `image_status.csv`，确认该图的状态为 `attacked`。处理整个目录时，去掉 `--image-ids 00001`，并用 `--save-dir ./results/plane/full` 区分两次运行。
+
+## 输入格式
+
+| 输入 | 格式与约定 |
 | --- | --- |
-| `attack_colorfod.py` | YOLO 入口和原有参数默认值 |
-| `attack_colorfod_mmdetection.py` | Faster R-CNN 入口和默认值 |
-| `colorfd_attack/config.py` | 公共参数、参数校验和命令行覆盖 |
-| `colorfd_attack/detectors.py` | 延迟加载检测器，统一输出为每图 `N×6` 数组 |
-| `colorfd_attack/data.py` | 标签读取、原始编号、外部区域匹配 |
-| `colorfd_attack/engine.py` | 扰动、损失、动态边界、初始化和差分进化 |
-| `colorfd_attack/regions.py` | 颜色遮挡搜索和区域选择 |
-| `colorfd_attack/runner.py` | 单图处理、数据集循环、可视化和日志 |
+| 图像 | 主程序读取 `.jpg` 和 `.png`。宽和高都必须等于 `image_size`，随附配置均为 800 × 800。 |
+| 标签 | 每张图对应一个同名 `.txt`。每行是 YOLO 格式的 `class_id center_x center_y width height`，后四项归一化到图像宽高。 |
+| 外部区域 | 每行是 `obj_id x1 y1 x2 y2`，支持空格或逗号。使用像素坐标，左上角包含、右下角不包含。同一目标可有多行。 |
+| 目标清单 | 可选的 `targets_txt` 文件。每行指定一个图像编号及其目标序号，保留图像编号的前导零。 |
+| 颜色表 | 仅搜索模式需要。默认读取根目录的 `16color.txt`，每行写一组逗号分隔的 RGB 整数，例如 `255,0,0`。可用 JSON 字段 `color_file` 指向其他路径。 |
 
-保留了两个旧脚本中的参数默认值。YOLO 原来写死的 `data0` 筛选现在是入口中的
-`image_ids=("data0",)`，可用 `--all-images` 取消，也可在 JSON 中设置 `"image_ids": null`。
-原来不可用的 `feature` 分支和缺少概率图的 `fod` 初始化会在启动时明确报错。
+**如何确定目标序号？**
 
-在项目根目录运行。以下配置使用 800×800 eval 图像和对应模型的关键区域，结果目录
-以 `*_result_refactored` 为前缀，自动追加实验参数：
+`target_class` 选择类别。程序按标签文件顺序，只给选中类别的目标从 0 开始编号，得到 `obj_id`。尺寸筛选和目标清单筛选都不会重新编号。例如，飞机类别为 2 时，第一架飞机的区域可写为 `0 360 380 440 420`。外部模式会跳过没有匹配区域的目标。
 
-```powershell
-python attack_colorfod.py --config configs/attack_yolov5lu_eval.json
-python attack_colorfod_mmdetection.py --config configs/attack_fasterrcnn_eval.json
-```
-
-只运行指定图像时：
-
-```powershell
-python attack_colorfod.py --config configs/attack_yolov5lu_eval.json --image-ids 16493 20795
-python attack_colorfod_mmdetection.py --config configs/attack_fasterrcnn_eval.json --image-ids 16493 20795
-```
-
-`patch_ratio`、`popmul`、`maxiter`、`fod_areas_source` 已在两个入口脚本的
-`AttackConfig` 中显式列出，可直接修改，也可运行时覆盖：
-
-```powershell
-python attack_colorfod.py --config configs/attack_yolov5lu_eval.json --patch-ratio 0.2 --popmul 4 --maxiter 200 --fod-areas-source external
-python attack_colorfod_mmdetection.py --config configs/attack_fasterrcnn_eval.json --patch-ratio 0.2 --popmul 4 --maxiter 200 --fod-areas-source external
-```
-
-`fod_areas_source` 可选 `external`（读取外部区域）或 `search`（搜索区域）。
-配置优先级为：**命令行 > JSON > 入口脚本默认值 > 公共默认值**。
-JSON 中可覆盖 `AttackConfig` 的任意参数。也可直接修改入口中的默认值，或通过 Python 调用
-`main(cfg=AttackConfig(...))`。导入入口或查看 `--help` 不会加载权重或启动攻击。
-
-正式攻击的 DE 阶段增加停滞提前终止参数 `stagnation_patience`，两个入口及各实验 JSON
-默认均为 `20`，可通过 `--stagnation-patience 20` 覆盖。设为 `0` 关闭此规则。
-
-```json
-"stagnation_patience": 20
-```
-
-以初始化种群的总体最优适应度为起点，每代完成父子代选择及逐目标交换后检查总体最优值。
-分数严格降低就重置计数；连续 20 代没有改善就在第 20 个停滞代结束时停止，并输出
-`[EarlyStop]` 日志，保留当前最优攻击图和检测结果。使用未舍入的实际适应度比较，
-任何幅度的改善都计入。原有攻击成功提前终止条件优先，`maxiter` 仍是最大代数。
-这项规则不增加检测查询，也不控制关键区域的滑窗搜索阶段。
-
-攻击目标类别 `target_class` 已在两个入口及对应 JSON 中显式列出。入口使用
-`target_class: tuple = (2,)`；JSON 使用 `"target_class": [2]`，多个类别则写为 `[2, 3]`。
-也可用 `--target-class 2` 或 `--target-class 2 3` 覆盖，命令行优先于 JSON。
-填写模型和标签实际使用的类别 ID；该参数表示类别编号，外部区域文件中的 `obj_id` 表示目标序号。
-
-可选的目标序号清单通过 `targets_txt` 指定。默认 `null`，表示按原逻辑处理目标类别中的
-所有合格目标。三个船舶 `*_extract_ship.json` 已启用以下配置：
-
-```json
-{
-  "target_class": [13],
-  "targets_txt": "./data/ship/extract/small_workboat_extra.txt"
-}
-```
-
-清单示例：
+<details>
+<summary>按图像选择目标</summary>
 
 ```text
-00006:all
-00103:1
-01572:0,1
-99999:none
+00001:all
+00002:0,2
+00003:none
 ```
 
-`all` 选择该图像中目标类别的全部目标；数字选择指定原始序号；`none` 和未列出的图像
-均跳过。序号从 0 开始，按标签文件中属于 `target_class` 的行顺序编号，再执行尺寸和
-清单筛选；其他类别不占编号，筛选也不会重新编号。多个目标类别共用这个序号序列。
-不存在的序号、重复图像和非法格式会报错；既有尺寸筛选继续生效。
+上例选择第一张图中的所有合格目标、第二张图中的第 0 和第 2 号目标，并跳过第三张图。启用清单后，未列出的图像也会跳过。`--image-ids` 与清单取交集。`--all-images` 清除图像编号过滤，`--no-targets` 解除清单过滤。
 
-该筛选同时用于 `search` 关键区域搜索、`external` 区域绑定、后续 DE 攻击及 ASR 目标统计。
-`regions.txt` 保留原始 `obj_id`。如果同时设置 `image_ids`，实际处理两种图像筛选条件的交集。
-可以用 `--targets-txt 文件路径` 覆盖 JSON，或用 `--no-targets` 临时关闭清单筛选；
-也可将 JSON 的 `targets_txt` 改为 `null`。例如：
+</details>
 
-```powershell
-python attack_colorfod.py --config configs/attack_yolov5lu_extract_ship.json
-python attack_colorfod_mmdetection.py --config configs/attack_fasterrcnn_extract_ship.json
-python attack_colorfod.py --config configs/attack_yolov5lu_extract_ship.json --no-targets
+## 实验配置
+
+[configs/](configs/) 中有 20 份预设。文件名中的 `<model>` 可替换为 `yolov3u`、`yolov5lu` 或 `fasterrcnn`。飞机和船舶配置使用的类别编号分别为 2 和 13。
+
+| 文件名                                                                                              |  数量 | 实验用途                      |
+| ------------------------------------------------------------------------------------------------ | --: | ------------------------- |
+| `attack_<model>_eval.json`                                                                       |   3 | 飞机评估集，使用预计算的共有特征区域        |
+| `attack_<model>_eval_plane.json`                                                                 |   3 | 飞机评估集，使用目标清单和 `nolead` 区域 |
+| `attack_<model>_eval_ship.json`、`attack_<model>_eval_ship_nolead.json`                           |   6 | 船舶评估集，两种区域来源              |
+| `attack_<model>_extract_ship.json`、`attack_<model>_extract_ship_nolead.json`                     |   6 | 船舶提取集，两种区域来源              |
+| `attack_yolov5lu_extract_plane_hyperparam.json`、`attack_yolov5lu_extract_plane_hyperparam2.json` |   2 | 飞机提取集，比较不同的补丁尺寸比例         |
+
+参数优先级从高到低为命令行、JSON、入口脚本、[公共默认值](colorfd_attack/config.py)。YOLO 入口不传配置时默认仅处理 `data0`，并使用 640 × 640 的模拟图像设置。
+
+### 选择区域来源
+
+所有预设按当前入口解析后均使用 `external`。`extract` 表示数据划分。需要重新搜索关键区域时，应显式选择 `search`。
+
+- **external** 从 `external_fod_areas_dir` 依次查找 `<图像编号>.txt`、`<图像编号>/regions.txt`、`regions.txt`。最后一种布局会让所有图像共用一份区域文件。
+- **search** 读取颜色表并搜索区域，默认将结果写入 `fod_areas/<图像编号>/`。如只需生成区域，可在 JSON 中设置 `"extract_only_fod_areas": true`。
+
+```bash
+python attack_colorfod.py --config configs/attack_yolov3u_eval.json --device cuda:0
+python attack_colorfod.py --config configs/attack_yolov5lu_extract_ship.json --fod-areas-source search --device cuda:0
 ```
 
-切换清单或恢复全目标实验时，可设置不同的 `save_dir` 区分实验；现有自动目录名仍由
-`patch_ratio`、`popmul`、`maxiter` 和 `fod_areas_source` 组成。
+### 常用参数
 
-模型路径也可直接在对应 JSON 中修改，运行时通过 `--config` 加载。YOLO 使用
-`configs/attack_yolov5lu_eval.json` 中的 `weights_path`：
+| 命令行选项 | 作用 |
+| --- | --- |
+| `--target-class` | 一个或多个类别编号，按空格分隔 |
+| `--patch-ratio` | 方块边长相对于目标框面积平方根的比例 |
+| `--popmul`、`--maxiter` | 差分进化的种群倍数及最大迭代次数 |
+| `--stagnation-patience` | 连续多少代无改善后停止，设为 0 关闭。各预设取值不同 |
+| `--save-dir` | 输出目录前缀，程序会追加实验参数 |
 
-```json
-{
-  "weights_path": "./yolov5lu_best.pt"
-}
+显存不足时可在 JSON 中减小 `chunk_size`。使用不同权重、类别或目标清单时，建议同时修改 `save_dir`。
+
+## 结果与评估
+
+输出目录按 `{save_dir}_ratio{patch_ratio}_mul{popmul}_iter{maxiter}_{fod_areas_source}` 命名。快速开始示例的默认结果目录为 `results/plane/demo_ratio0.15_mul3_iter100_external/`。
+
+| 文件或目录 | 内容 |
+| --- | --- |
+| `run_config.json` | 本次运行的完整配置，可传给 `--config` 复用 |
+| `image_status.csv` | 每张图的处理状态、成功数、目标数和耗时 |
+| `asr_results.txt` | 逐图统计和本次运行的目标级攻击成功率（ASR） |
+| `attack_imgs/`、`attack_imgs_detection/` | 扰动图像和带检测框的预览图 |
+| `times/`、`fod_areas/` | 每张图的耗时及搜索模式下的区域结果 |
+
+> 同一路径再次运行会重写配置和统计日志，已有图像可能保留。比较不同实验或子集时请使用独立的输出目录。
+
+### 独立计算 AP 和 ASR
+
+AP 是指定类别在给定 IoU 阈值下的平均精度。独立 ASR 脚本统计选中标注中未被同类检测框匹配的比例。主程序只统计实际参与处理的目标。独立脚本使用选中的标注，未先筛除原图本来就没有检出的目标。比较结果前请统一图像、目标清单和阈值。
+
+下面以船舶评估集为例。脚本有本地默认路径，请显式提供输入参数。评估扰动结果时，将 `--images_dir` 改为本次运行的 `attack_imgs` 目录，标签仍使用原始标注。
+
+```bash
+python compute_ap.py --weights yolov5lu_best.pt --images_dir data/ship/eval/images --labels_dir data/ship/eval/labels --targets_txt data/ship/eval/small_workboat_extra.txt --target_class 13 --imgsz 800 --conf 0.3 --iou_thres 0.5
+python compute_asr_target.py --weights yolov5lu_best.pt --images_dir data/ship/eval/images --labels_dir data/ship/eval/labels --targets_txt data/ship/eval/small_workboat_extra.txt --target_class 13 --imgsz 800 --conf_thres 0.3 --iou_thres 0.3
 ```
 
-Faster R-CNN 使用 `configs/attack_fasterrcnn_eval.json` 中的权重及模型结构配置：
+Faster R-CNN 对应脚本为 [compute_ap_mmdetection.py](compute_ap_mmdetection.py) 和 [compute_asr_target_mmdetection.py](compute_asr_target_mmdetection.py)。两者均用 `--conf_thres` 设置置信度阈值，用 `--config` 指定检测器的 Python 配置文件。
 
-```json
-{
-  "weights_path": "epoch_25.pth",
-  "detector_config": "mmdetection/configs/faster_rcnn/faster-rcnn_r101_fpn_1x_dior.py"
-}
-```
+## Faster R-CNN
 
-这些字段已加入上述完整配置，修改字段值即可。可使用绝对路径；相对路径以运行命令时的
-工作目录为基准，建议在项目根目录运行。JSON 中的路径建议使用 `/`，Windows 的反斜杠需写成 `\\`。
+该后端依赖自定义的 MMDetection 推理接口和 DIOR 数据集注册。建议在独立环境中完成以下步骤，避免影响其他项目。
 
-`save_dir`（以及 `--save-dir`）现在表示目录名前缀，实际目录 `result_dir` 自动命名为：
+1. 按快速开始安装公共依赖。对 PyTorch 1.13.1 和 CUDA 11.7 的组合，使用以下额外依赖。其他组合请查阅 [MMCV 安装说明](https://mmcv.readthedocs.io/en/latest/get_started/installation.html)。
 
-```text
-{save_dir}_ratio{patch_ratio}_mul{popmul}_iter{maxiter}_{fod_areas_source}
-```
+   ```bash
+   python -m pip install mmengine==0.10.7
+   python -m pip install mmcv==2.0.0rc4 -f https://download.openmmlab.com/mmcv/dist/cu117/torch1.13/index.html
+   python -m pip install mmdet==3.3.0
+   ```
 
-例如 Faster R-CNN eval 默认配置的结果目录为
-`results/plane/eval/fasterrcnn/fasterrcnn_result_refactored_ratio0.15_mul3_iter100_external`。
-修改上述任一参数都会使用新的目录名，无需手动修改 `save_dir`。
-同一组参数会使用相同目录；命令行和 JSON 覆盖后的最终参数决定目录名。
+2. 备份当前环境中下表右侧的文件，再将仓库中的对应文件复制到这些位置。安装目录可通过 `python -c "import mmengine, mmdet; print(mmengine.__file__, mmdet.__file__)"` 查询。
 
-结果目录包括：
+   | 仓库文件 | 当前环境中的目标位置 |
+   | --- | --- |
+   | [base_model.py](mmdetection/base_model.py) | `mmengine/model/base_model/base_model.py` |
+   | [base.py](mmdetection/base.py) | `mmdet/models/detectors/base.py` |
+   | [two_stage.py](mmdetection/two_stage.py) | `mmdet/models/detectors/two_stage.py` |
 
-```text
-result_dir/
-  attack_imgs/             # 攻击图像，保留 *_output.png 文件名
-  attack_imgs_detection/   # 检测可视化，保留 *_output_with_box.png 文件名
-  times/                   # 每图耗时，保持原格式
-  asr_results.txt          # 每图和本次运行的总 ASR，保持原格式
-  run_config.json          # 本次使用的完整配置
-  image_status.csv         # attacked、missing_label、no_matched_regions 等状态
-  fod_areas/               # search 模式默认保存的热力图和区域，按图像编号分目录
-```
+3. [DIOR 配置](mmdetection/configs/_base_/datasets/dior_voc.py) 引用了 `DIORDataset`。仓库未附该数据集类，请使用已注册此类的 MMDetection 环境，或先在自己的环境中提供并注册相应实现。仅安装上述三个包无法补全这个类。检查配置中的 `data_root` 和本地路径。
 
-`run_config.json` 同时保存目录前缀 `save_dir` 和实际目录 `result_dir`；重新加载该配置时，
-会根据最终实验参数重新计算实际目录，不会重复追加后缀。设置 `fod_save_dir` 可以单独指定搜索产物路径。
-每次运行会重写同一参数组输出目录中的日志；指定图像子集时，ASR 汇总只包含本次选择的图像，
-不会合并旧日志。`split_outputs=false` 可恢复图像直接写入结果根目录的旧布局。
-标签、关键区域和输入图像必须使用相同像素坐标；不匹配的图像尺寸会直接报错。
-搜索模式会按实际生成的区域数量更新补丁数量，兼容提前停止和稀疏原始编号。
-搜索结果和外部 `regions.txt` 统一使用左闭右开的 `x1,y1,x2,y2`，
-宽高为 `x2-x1`、`y2-y1`，右/下边界可以等于图像宽/高。
-搜索区域的宽高至少等于补丁边长；边缘处通过平移保持区域尺寸，
-搜索范围本身放不下补丁时会在推理前报出目标编号和尺寸。
-旧版本已保存的区域文件不会自动转换；受奇数补丁尺寸问题影响的区域需重新生成。
-搜索仍使用 `1 - 最大匹配置信度` 评分，并逐次叠加选中的颜色补丁。
-是否提前停止由实际贴图后的检测结果决定，使用配置的 `conf_thres`、`iou_thres` 和目标类别。
-常量响应热图保留其响应，未扫描像素不参与峰值选择；黑色补丁与其他颜色一样按覆盖位置生效。
-滑窗补齐右/下末端且不重复，预算计算包含末端窗口；极小预算优先保证端点覆盖
-（每种颜色最多需要四个窗口作为最低数量），每个区域另增加一次实际贴图复检。
+4. 检查自定义接口和数据集注册，确认 `weights_path` 与实际文件名一致后运行。不同预设分别使用 `epoch_25.pth` 或 `fasterrcnn_25.pth`。
 
-运行本次相关回归测试（CPU，使用模拟检测器，不加载真实权重）：
+   ```bash
+   python -c "from mmengine.model import BaseModel; from mmdet.models.detectors import TwoStageDetector; import mmdet.datasets; from mmdet.registry import DATASETS; assert hasattr(BaseModel, 'attack_result_step') and hasattr(TwoStageDetector, 'predict_attack'); assert DATASETS.get('DIORDataset') is not None; print('OK')"
+   python attack_colorfod_mmdetection.py --config configs/attack_fasterrcnn_eval.json --device cuda:0
+   ```
 
-```powershell
-python -m unittest discover -s tests -p "test_attack*.py" -v
-python -m unittest discover -s tests -p "test_region*.py" -v
-```
+## 代码导航
 
-## 目标编号与结果核查
-
-外部关键区域的 `obj_id` 使用目标类别（飞机为 class 2）内从 0 开始的原始编号；
-其他类别不占用编号，尺寸筛选也不能改变后续飞机的编号。两套攻击代码在读取标签时
-同时返回七字段标签和原始编号，用原始编号匹配外部区域；搜索区域时也写出原始编号。
-
-运行 `python tools/audit_attack_obj_ids.py` 可核查 eval 数据的编号匹配，逐图 CSV 和
-汇总 JSON 保存在 `reports/attack_obj_id_audit/`，不会修改实验结果。默认按本项目 eval
-图像的 800×800 坐标核查，可用 `--image-size` 指定其他尺寸。核查使用当前标签、区域和
-类别/尺寸筛选条件重建旧匹配，并与已保存的 ASR 目标数比对，不能代替重新推理。
-
-当前这两组 eval 结果中，`16493.jpg` 存在错配，`20795.jpg` 被跳过；修复后应重跑这两张
-并重新汇总指标。运行前仍需设置对应实验的数据、关键区域和输出路径及图像尺寸；
-当前 YOLO 脚本默认配置指向另一组 640 像素的 simulation 数据。
-
-## Requirements:
-
-* Pytorch 1.13.1
-
-* Python 3.8
-
-* MMDetection3.x
+| 模块 | 用途 |
+| --- | --- |
+| [attack_colorfod.py](attack_colorfod.py) · [attack_colorfod_mmdetection.py](attack_colorfod_mmdetection.py) | YOLO 与 Faster R-CNN 入口 |
+| [colorfd_attack/](colorfd_attack/) | 参数解析、数据读取、检测器适配、区域搜索和实验调度 |
+| [differential_evolution.py](differential_evolution.py) · [utils.py](utils.py) | 基于 SciPy 实现的差分进化、框匹配和损失计算 |
+| [find_common_features.py](find_common_features.py) · [apply_common_features.py](apply_common_features.py) | 根据方向标注和关键区域生成共有热力图，再映射到其他目标。用 `--heat_npy` 指定生成的 `.npy` 文件 |
+| [tools/audit_attack_obj_ids.py](tools/audit_attack_obj_ids.py) | 使用飞机评估集的标注、区域和已有日志核查目标编号，默认路径见脚本中的 `MODELS` |
